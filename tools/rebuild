@@ -1,0 +1,20 @@
+#!/bin/bash
+# Installed as ~/.local/lib/hypr-supersize/rebuild by install.sh. supersize.lua starts it when
+# the plugin did not load, which is what happens after a Hyprland update (the plugin must be
+# built for the exact Hyprland version). It rebuilds from the source tree install.sh was run
+# from, at most once per Hyprland version, so a failing build is not retried on every reload.
+L=~/.local/lib/hypr-supersize
+# supersize.lua runs this on its first pass too, before Hyprland has loaded the plugin: wait and
+# look at what is really loaded.
+sleep 4
+hyprctl plugin list 2>/dev/null | grep -q '^Plugin supersize' && exit 0
+V=$(Hyprland --version 2>/dev/null | head -1)
+[ -n "$V" ] || exit 1
+[ "$(cat $L/rebuild-tried 2>/dev/null)" = "$V" ] && exit 0
+echo "$V" > $L/rebuild-tried
+SRC=$(cat $L/source 2>/dev/null)
+say() { command -v notify-send >/dev/null && notify-send -a hypr-supersize "hypr-supersize" "$1"; echo "$1"; }
+if [ ! -x "$SRC/install.sh" ]; then say "The supersize layout did not load and its source is gone ($SRC). Run install.sh from a copy of the project."; exit 1; fi
+say "The supersize layout needs a rebuild for this Hyprland version: building (about a minute)."
+if flock -n $L/lock "$SRC/install.sh" > $L/rebuild.log 2>&1; then rm -f $L/rebuild-tried; say "Supersize layout rebuilt and loaded."
+else say "Supersize rebuild failed: the session stays on its normal layout. Log: $L/rebuild.log"; exit 1; fi
