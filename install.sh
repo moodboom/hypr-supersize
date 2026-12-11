@@ -49,6 +49,7 @@ mkdir -p $L
 NAME=hypr-supersize-$(sha256sum "$SRC/build/hypr-supersize.so" | cut -c1-12).so
 [ -f $L/$NAME ] || install -m 755 "$SRC/build/hypr-supersize.so" $L/$NAME
 install -m 755 "$SRC/tools/rebuild" $L/rebuild
+install -m 755 "$SRC/tools/hypr_session.py" $L/hypr_session.py # session save/restore, optional (README)
 echo "$SRC" > $L/source
 echo "$NAME" > $L/current.tmp && mv $L/current.tmp $L/current
 find $L -maxdepth 1 -name 'hypr-supersize*.so' ! -name "$NAME" -delete

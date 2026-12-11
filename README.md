@@ -82,6 +82,44 @@ The resize speed is set by the constants at the top of `config/keys.lua`.
 Per workspace, another layout can be chosen with a workspace rule, as with any Hyprland layout:
 `hl.workspace_rule({ workspace = "3", layout = "dwindle" })`.
 
+## Session restore
+
+Optional: every window back in its place after a restart. `install.sh` puts the tool at
+`~/.local/lib/hypr-supersize/hypr_session.py` (python 3, no other dependency); nothing runs
+until you start it.
+
+    hypr_session.py start      # restore the last session, then keep saving: run this at login
+    hypr_session.py watch      # only keep the snapshot current
+    hypr_session.py restore    # put the last session back now (--dry-run prints the plan)
+    hypr_session.py status     # what is saved
+
+- **Saving** is continuous: the arrangement of every supersize workspace plus each window's
+  class, workspace, command line and folder, written a moment after a window opens or moves and
+  every 30 s. After a window closes nothing is written for 15 s, so the half-closed desktop of a
+  shutdown is never saved. State is in `~/.local/state/hypr-session/` (the running session, the
+  previous one, and a short history).
+- **Restoring** loads each workspace's arrangement as reserved slots, starts every program again
+  on its workspace (a terminal in the folder its shell was in, not with its contents) and puts
+  each window into its slot. `restore.log` in the state folder says what came back.
+- **Browsers and other programs that restore their own windows** are started once per window
+  class, by a command you give in `~/.config/hypr-session.json`:
+
+      {"launch": {"brave-browser": "brave --restore-last-session"},
+       "skip": ["some-class-never-to-restore"]}
+
+  A Chromium-based browser started with `--enable-features=WaylandSessionManagement` (Brave: add
+  it to the `--enable-features` line of `~/.config/brave-flags.conf`) names each of its windows
+  to the plugin, and each then opens directly on its own workspace, in its own slot, also when
+  several have the same title. Without the flag its windows are matched by title. A browser with
+  several profiles may need one start per profile (`--profile-directory=...`): point `launch` at
+  a small script of your own that does that.
+- Limits: floating windows and special workspaces are little tested; a program is restarted from
+  its command line, so what it reopens is up to the program.
+
+The plugin side of this (`dump`, `load`, `place`, `drop`, `names`) is described in
+`docs/spec.md`, "Saved arrangements" and "Window names", for anyone writing a restore tool of
+their own.
+
 ## For your own key bindings
 
     hl.plugin.supersize.resize(3, 0)      -- grow the width by 3 % of the container; (0, -3) shrinks the height
