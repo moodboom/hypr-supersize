@@ -196,7 +196,7 @@ std::string Session::list() {
         const auto TL     = r.toplevel.lock();
         const auto WINDOW = TL ? TL->m_window.lock() : nullptr;
         if (WINDOW && !r.current.empty())
-            out += std::format("0x{:x}\t{}\t{}\n", rc<uintptr_t>(WINDOW.get()), WINDOW->metadata().appID(), r.current);
+            out += std::format("0x{:x}\t{}\t{}\t{}\n", rc<uintptr_t>(WINDOW.get()), WINDOW->metadata().appID(), r.current, r.restored);
     }
     return out;
 }

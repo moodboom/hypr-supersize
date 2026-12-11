@@ -76,7 +76,7 @@ static int luaPlace(lua_State* L) {
 }
 
 // Lua: hl.plugin.supersize.names([path]) - the windows their client named (docs/spec.md, "Window
-// names") as "0x<address>\t<class>\t<name>" lines. Returns the text; with a path, also writes it.
+// names") as "0x<address>\t<class>\t<name>\t<restored name>" lines. Returns the text; with a path, also writes it.
 static int luaNames(lua_State* L) {
     const std::string TEXT = Session::list();
     if (const char* PATH = luaL_optstring(L, 1, nullptr); PATH && *PATH) {

@@ -153,7 +153,9 @@ Brave 158).
 - The client gives a restored window a new name right away, so a dump made after the restart
   carries the new names: always restore from the latest dump.
 - `hl.plugin.supersize.names([path])` returns the named windows as
-  `0x<address>\t<class>\t<name>` lines (and writes them to `path` when given).
+  `0x<address>\t<class>\t<name>\t<restored name>` lines (and writes them to `path` when given).
+  The last field is the name the window was restored under (empty for a new window): a restore
+  tool uses it to move a window that opened elsewhere to the workspace that holds its slot.
 - The plugin stores nothing: a session id a client brings back is accepted as it is, also after
   a restart of Hyprland. Names are only compared within one class.
 - From the first client that uses the protocol, the plugin library stays mapped until Hyprland
