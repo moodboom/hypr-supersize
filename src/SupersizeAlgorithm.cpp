@@ -16,6 +16,8 @@
 #include <hyprland/src/managers/fullscreen/handler/FullscreenHandler.hpp>
 #include <hyprland/src/output/Monitor.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
+#include <hyprland/src/state/workspace/Resolver.hpp>
+#include <hyprland/src/state/workspace/State.hpp>
 
 #include <hyprland/src/desktop/view/window/WindowMetadata.hpp>
 #include <hyprland/src/workspace/HLWorkspace.hpp>
@@ -179,6 +181,49 @@ void CSupersizeAlgorithm::dropFor(int64_t workspace) {
         ALGO->m_tree.dropReserved();
         ALGO->recalculate();
     }
+}
+
+void CSupersizeAlgorithm::sendHome(const PHLWINDOW& window) {
+    if (!window || !window->m_workspace)
+        return;
+    const std::string NAME = Session::restoredName(window);
+    if (NAME.empty())
+        return;
+    const std::string SLOT = namedSlot(window->metadata().appID(), NAME);
+    int64_t           home = -1;
+    for (const auto ALGO : instances())
+        ALGO->m_tree.forEachSlot([&](Node* n) {
+            if (n->slot == SLOT)
+                home = ALGO->workspaceId();
+        });
+    for (const auto& [ws, text] : pending()) {
+        Tree probe(Orient::H);
+        if (home >= 0 || !probe.load(text))
+            continue;
+        probe.forEachSlot([&](Node* n) {
+            if (n->slot == SLOT)
+                home = ws;
+        });
+    }
+    if (home < 0)
+        return;
+    const auto ID = window->m_workspace->id();
+    if (const auto NUMBERED = std::get_if<Workspace::SWorkspaceNumberedID>(&ID); NUMBERED && NUMBERED->value == home)
+        return;
+
+    // what Hyprland does itself for a "workspace <n> silent" window rule
+    const auto TARGET = State::Workspace::resolver()->getWorkspaceTargetFromString(std::to_string(home));
+    if (!TARGET.valid())
+        return;
+    auto workspace = State::Workspace::state()->find(TARGET);
+    if (!workspace)
+        workspace = State::Workspace::state()->create(TARGET, window->m_monitor.lock(), false);
+    if (!workspace)
+        return;
+    window->m_workspace = workspace;
+    if (workspace->m_monitor)
+        window->m_monitor = workspace->m_monitor;
+    window->m_state |= Desktop::View::WINDOW_STATE_NO_INITIAL_FOCUS; // or the focus would follow it there
 }
 
 bool CSupersizeAlgorithm::place(uintptr_t windowAddress, const std::string& slot) {

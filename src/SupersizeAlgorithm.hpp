@@ -60,6 +60,10 @@ class CSupersizeAlgorithm : public Layout::ITiledAlgorithm {
     static bool                        loadFor(int64_t workspace, const std::string& text);
     // Forget the slots nobody claimed, on one workspace (or on all: workspace < 0).
     static void                        dropFor(int64_t workspace);
+    // A window its client restores under a name opens on the workspace whose arrangement holds
+    // the slot of that name, not on the focused one: called while the window is being mapped,
+    // before it is given to a layout, so it never shows up anywhere else.
+    static void                        sendHome(const PHLWINDOW& window);
     // Put an open window into one reserved slot of its workspace, by the slot's exact text.
     static bool                        place(uintptr_t windowAddress, const std::string& slot);
 

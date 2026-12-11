@@ -148,6 +148,11 @@ name and, after a restart, says which old name each new window continues. Chromi
 browsers do so when started with `--enable-features=WaylandSessionManagement` (seen with
 Brave 158).
 
+- A window its client restores under a name opens directly on the workspace whose arrangement
+  holds the slot of that name, wherever the focus is: the plugin sets the workspace while the
+  window is being mapped, before any layout gets it, so it is never drawn on the focused
+  workspace first and the focus does not follow it. (Hyprland's `openwindow` socket event is
+  sent just before and still names the focused workspace.)
 - A named window is dumped as `L(<class>#@<name>)`. Load that text before the program starts
   again and each of its windows goes back into its own slot, with no help from a script.
 - The client gives a restored window a new name right away, so a dump made after the restart

@@ -5,6 +5,8 @@
 #include "SupersizeAlgorithm.hpp"
 #include "session.hpp"
 
+#include <hyprland/src/event/EventBus.hpp>
+
 #include <lua.hpp>
 
 #include <cstdio>
@@ -12,6 +14,7 @@
 #include <stdexcept>
 
 static HANDLE PHANDLE = nullptr;
+static CHyprSignalListener g_openEarly;
 
 // Lua: hl.plugin.supersize.resize(x, y) - grow (> 0) or shrink the focused window by a percentage
 // of its container, per axis. Returns false, and does nothing, when the focused window is not on
@@ -123,6 +126,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     HyprlandAPI::addLuaFunction(PHANDLE, "supersize", "names", luaNames);
 
     Session::init();
+    g_openEarly = Event::bus()->m_events.window.openEarly.listen([](PHLWINDOW window) { CSupersizeAlgorithm::sendHome(window); });
 
     HyprlandAPI::addTiledAlgo(PHANDLE, "supersize", &typeid(CSupersizeAlgorithm), [] { return makeUnique<CSupersizeAlgorithm>(); });
 
@@ -130,6 +134,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {
+    g_openEarly.reset();
     Session::exit();
     HyprlandAPI::removeAlgo(PHANDLE, "supersize");
     HyprlandAPI::removeLuaFunction(PHANDLE, "supersize", "resize");
