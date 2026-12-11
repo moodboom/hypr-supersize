@@ -53,6 +53,9 @@ echo "$SRC" > $L/source
 echo "$NAME" > $L/current.tmp && mv $L/current.tmp $L/current
 find $L -maxdepth 1 -name 'hypr-supersize*.so' ! -name "$NAME" -delete
 
+# a new build starts with every workspace in one equal row: carry the arrangements over
+KEEP=${XDG_RUNTIME_DIR:-/tmp}/supersize-keep.$$
+"$SRC/tools/keep-arrangement" save "$KEEP" || true
 hc plugin unload $L/hypr-supersize.so >/dev/null 2>&1 || true # a build loaded by hand (hyprctl plugin load)
 if [ "${1:-}" = --no-keys ]; then rm -f "$H/supersize-keys.lua"; else install -m 644 "$SRC/config/keys.lua" "$H/supersize-keys.lua"; fi
 install -m 644 "$SRC/config/supersize.lua" "$H/supersize.lua"
@@ -60,7 +63,7 @@ grep -qF "$LINE" "$MAIN" || echo "$LINE" >> "$MAIN"
 
 if hc reload >/dev/null 2>&1; then
   sleep 2 # Hyprland loads the plugin after the reload, then reloads once more
-  if hc plugin list | grep -q '^Plugin supersize'; then echo "installed and loaded; default layout: $(hc getoption general:layout | head -1)"
+  if hc plugin list | grep -q '^Plugin supersize'; then "$SRC/tools/keep-arrangement" restore "$KEEP" || true; echo "installed and loaded; default layout: $(hc getoption general:layout | head -1)"
   else echo "installed, but the running session did not load it: see 'hyprctl configerrors'"; exit 1; fi
 else
   echo "installed; Hyprland is not running, it loads at the next start"

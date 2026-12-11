@@ -1,0 +1,36 @@
+#!/bin/bash
+# keep-arrangement save|restore <file> - carry every workspace's arrangement over a plugin swap.
+# A new build starts with all windows in one equal row; install.sh saves before and restores after.
+# Windows keep their address over a swap, so each goes back into its slot by address.
+set -u
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+F=${2:?file}
+hc() {
+  local s
+  for s in ${HYPRLAND_INSTANCE_SIGNATURE:-} $(ls -t "$XDG_RUNTIME_DIR/hypr" 2>/dev/null); do
+    if timeout 2 hyprctl -i "$s" version >/dev/null 2>&1; then timeout 5 hyprctl -i "$s" "$@"; return; fi
+  done
+  return 1
+}
+case "${1:-}" in
+save) # an older build has no dump: then there is nothing to carry over
+  rm -f "$F" "$F.names"
+  hc eval "hl.plugin.supersize.dump(\"$F\")" >/dev/null 2>&1
+  hc eval "hl.plugin.supersize.names(\"$F.names\")" >/dev/null 2>&1
+  [ -s "$F" ] ;;
+restore)
+  [ -s "$F" ] || exit 0
+  while IFS=$'\t' read -r ws tree; do
+    hc eval "hl.plugin.supersize.load($ws, \"$tree\")" >/dev/null || continue
+    while read -r slot; do
+      id=${slot##*#}
+      if [ "${id#@}" != "$id" ]; then # named by its client: the new build does not know the name yet
+        addr=$(awk -F'\t' -v c="${slot%%#*}" -v n="${id#@}" '$2==c && $3==n {print $1; exit}' "$F.names" 2>/dev/null)
+      else addr=0x${id#0x}; fi
+      [ -n "$addr" ] && hc eval "hl.plugin.supersize.place(\"$addr\", \"$slot\")" >/dev/null
+    done < <(grep -o 'L([^()]*)' <<<"$tree" | sed 's/^L(//;s/)$//')
+  done < "$F"
+  hc eval 'hl.plugin.supersize.drop()' >/dev/null
+  rm -f "$F" "$F.names" ;;
+*) echo "usage: keep-arrangement save|restore <file>"; exit 1 ;;
+esac
