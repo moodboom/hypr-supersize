@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <format>
 #include <functional>
 #include <cstdio>
 #include <cstdlib>
@@ -470,9 +471,8 @@ namespace Supersize {
         static std::string write(const N* n, const std::function<std::string(const N*)>& leafText, bool isRoot) {
             std::string out;
             if (!isRoot) {
-                char buf[32];
-                std::snprintf(buf, sizeof(buf), "%.6f*", n->pct);
-                out = buf;
+                // shortest text that reads back as the same number: six decimals drifted a pixel in a long row
+                out = std::format("{}*", n->pct);
             }
             if (n->leaf)
                 return out + "L(" + escape(n->reserved ? n->slot : leafText(n)) + ")";

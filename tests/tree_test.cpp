@@ -303,7 +303,7 @@ int main() {
         TREE_IS(t, "H[1 V[2 3]]");
         t.resizeShare(t.find(1), Orient::H, 0.2); // 1: 70 %, the column: 30 %
         const std::string saved = t.serialize(text);
-        CHECK(saved == "H[0.700000*L(1) 0.300000*V[0.500000*L(2) 0.500000*L(3)]]");
+        CHECK(saved == "H[0.7*L(1) 0.3*V[0.5*L(2) 0.5*L(3)]]");
 
         T u(Orient::V);
         CHECK(u.load(saved));
