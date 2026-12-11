@@ -4,9 +4,13 @@
 // Behaviour is specified in docs/spec.md.
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <functional>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace Supersize {
@@ -34,6 +38,11 @@ namespace Supersize {
         std::vector<std::unique_ptr<Node>> children;           // containers only
         T                                  payload{};          // leaves only
         double                             pct = 1.0;          // share of the parent along the parent's orientation
+        // A reserved leaf is a slot of a loaded arrangement that no window has claimed yet: it
+        // keeps its place and share in the tree but takes no space on screen (docs/spec.md,
+        // "Saved arrangements"). `slot` is its description, opaque to the tree.
+        bool                               reserved = false;
+        std::string                        slot;
         Box                                box;                // set by layout()
     };
 
@@ -83,8 +92,79 @@ namespace Supersize {
             return found;
         }
 
+        // every leaf that holds a window (reserved slots are skipped)
         void forEachLeaf(const std::function<void(N*)>& fn) const {
-            walk(m_root.get(), fn);
+            walk(m_root.get(), [&](N* n) {
+                if (!n->reserved)
+                    fn(n);
+            });
+        }
+
+        // every reserved slot, in tree order
+        void forEachSlot(const std::function<void(N*)>& fn) const {
+            walk(m_root.get(), [&](N* n) {
+                if (n->reserved)
+                    fn(n);
+            });
+        }
+
+        bool hasReserved() const {
+            bool any = false;
+            forEachSlot([&](N*) { any = true; });
+            return any;
+        }
+
+        // true when no window is in the tree (reserved slots do not count)
+        bool noWindows() const {
+            return !live(m_root.get());
+        }
+
+        // Give the first reserved slot that `pred` accepts to a window. nullptr: none accepted.
+        N* claimIf(const std::function<bool(const std::string& slot)>& pred, const T& payload) {
+            N* found = nullptr;
+            forEachSlot([&](N* n) {
+                if (!found && pred(n->slot))
+                    found = n;
+            });
+            if (!found)
+                return nullptr;
+            found->reserved = false;
+            found->payload  = payload;
+            return found;
+        }
+
+        // Forget every slot that is still reserved (the arrangement is as restored as it gets).
+        void dropReserved() {
+            for (;;) {
+                N* slot = nullptr;
+                forEachSlot([&](N* n) {
+                    if (!slot)
+                        slot = n;
+                });
+                if (!slot)
+                    return;
+                remove(slot);
+            }
+        }
+
+        // The arrangement as text: "H[0.5*L(a) 0.5*V[0.3*L(b) 0.7*L(c)]]". `leafText` describes a
+        // window's leaf; a reserved slot is written with its own description.
+        std::string serialize(const std::function<std::string(const N*)>& leafText) const {
+            return write(m_root.get(), leafText, true);
+        }
+
+        // Replace the whole tree by a serialized arrangement: every leaf becomes a reserved slot.
+        // Returns false, and changes nothing, when the text does not parse. The caller re-adds
+        // the windows it held (claimIf, then insert for the rest).
+        bool load(const std::string& text) {
+            size_t pos  = 0;
+            auto   root = parse(text, pos, true);
+            skipSpace(text, pos);
+            if (!root || root->leaf || pos != text.size())
+                return false;
+            m_root = std::move(root);
+            normalizeAll(m_root.get()); // shares of each container add up to 1
+            return true;
         }
 
         N* firstLeaf() const {
@@ -133,10 +213,14 @@ namespace Supersize {
         N* neighbourOf(N* leaf) const {
             N*           p = leaf->parent;
             const size_t i = indexOf(leaf);
-            if (i > 0)
-                return edgeLeaf(p->children[i - 1].get(), false);
-            if (i + 1 < p->children.size())
-                return edgeLeaf(p->children[i + 1].get(), true);
+            for (size_t j = i; j-- > 0;) {
+                if (live(p->children[j].get()))
+                    return edgeLeaf(p->children[j].get(), false);
+            }
+            for (size_t j = i + 1; j < p->children.size(); ++j) {
+                if (live(p->children[j].get()))
+                    return edgeLeaf(p->children[j].get(), true);
+            }
             // only child of a container: look outside that container
             return p->parent ? neighbourOf(p) : nullptr;
         }
@@ -322,13 +406,135 @@ namespace Supersize {
             return 0;
         }
 
+        // holds a window: a leaf that is not reserved, or a container with such a leaf below it
+        static bool live(const N* n) {
+            if (n->leaf)
+                return !n->reserved;
+            for (auto& c : n->children) {
+                if (live(c.get()))
+                    return true;
+            }
+            return false;
+        }
+
+        // the first (or last) window leaf below a node; nullptr when there is none
         static N* edgeLeaf(N* n, bool first) {
             while (n && !n->leaf) {
-                if (n->children.empty())
-                    return nullptr;
-                n = first ? n->children.front().get() : n->children.back().get();
+                N*           next = nullptr;
+                const size_t SIZE = n->children.size();
+                for (size_t k = 0; k < SIZE && !next; ++k) {
+                    N* c = n->children[first ? k : SIZE - 1 - k].get();
+                    if (live(c))
+                        next = c;
+                }
+                n = next;
             }
-            return n;
+            return n && !n->reserved ? n : nullptr;
+        }
+
+        static void normalizeAll(N* n) {
+            if (n->leaf)
+                return;
+            if (!n->children.empty())
+                normalize(n);
+            for (auto& c : n->children)
+                normalizeAll(c.get());
+        }
+
+        // ---- text form ----
+        static std::string escape(const std::string& in) {
+            std::string out;
+            for (const unsigned char c : in) {
+                if (c <= ' ' || c == '%' || c == '(' || c == ')' || c == '[' || c == ']' || c == '*' || c >= 127) {
+                    char buf[4];
+                    std::snprintf(buf, sizeof(buf), "%%%02X", c);
+                    out += buf;
+                } else
+                    out += static_cast<char>(c);
+            }
+            return out;
+        }
+
+        static std::string unescape(const std::string& in) {
+            std::string out;
+            for (size_t i = 0; i < in.size(); ++i) {
+                if (in[i] == '%' && i + 2 < in.size() && std::isxdigit(static_cast<unsigned char>(in[i + 1])) && std::isxdigit(static_cast<unsigned char>(in[i + 2]))) {
+                    out += static_cast<char>(std::strtol(in.substr(i + 1, 2).c_str(), nullptr, 16));
+                    i += 2;
+                } else
+                    out += in[i];
+            }
+            return out;
+        }
+
+        static std::string write(const N* n, const std::function<std::string(const N*)>& leafText, bool isRoot) {
+            std::string out;
+            if (!isRoot) {
+                char buf[32];
+                std::snprintf(buf, sizeof(buf), "%.6f*", n->pct);
+                out = buf;
+            }
+            if (n->leaf)
+                return out + "L(" + escape(n->reserved ? n->slot : leafText(n)) + ")";
+            out += n->orient == Orient::H ? "H[" : "V[";
+            for (size_t i = 0; i < n->children.size(); ++i)
+                out += (i ? " " : "") + write(n->children[i].get(), leafText, false);
+            return out + "]";
+        }
+
+        static void skipSpace(const std::string& t, size_t& pos) {
+            while (pos < t.size() && (t[pos] == ' ' || t[pos] == '\n' || t[pos] == '\t'))
+                ++pos;
+        }
+
+        // one node; nullptr on a syntax error
+        static std::unique_ptr<N> parse(const std::string& t, size_t& pos, bool isRoot, int depth = 0) {
+            if (depth > 64)
+                return nullptr;
+            skipSpace(t, pos);
+            auto node = std::make_unique<N>();
+            if (!isRoot) {
+                const size_t star = t.find('*', pos);
+                if (star == std::string::npos)
+                    return nullptr;
+                char*             end = nullptr;
+                const std::string num = t.substr(pos, star - pos);
+                node->pct             = std::strtod(num.c_str(), &end);
+                if (num.empty() || *end != 0 || !(node->pct > 0) || node->pct > 1.0)
+                    return nullptr;
+                pos = star + 1;
+            }
+            if (t.compare(pos, 2, "L(") == 0) {
+                const size_t close = t.find(')', pos);
+                if (close == std::string::npos)
+                    return nullptr;
+                node->leaf     = true;
+                node->reserved = true;
+                node->slot     = unescape(t.substr(pos + 2, close - pos - 2));
+                pos            = close + 1;
+                return node;
+            }
+            if (t.compare(pos, 2, "H[") != 0 && t.compare(pos, 2, "V[") != 0)
+                return nullptr;
+            node->orient = t[pos] == 'H' ? Orient::H : Orient::V;
+            pos += 2;
+            for (;;) {
+                skipSpace(t, pos);
+                if (pos >= t.size())
+                    return nullptr;
+                if (t[pos] == ']') {
+                    ++pos;
+                    break;
+                }
+                auto child = parse(t, pos, false, depth + 1);
+                if (!child)
+                    return nullptr;
+                child->parent = node.get();
+                node->children.push_back(std::move(child));
+            }
+            if (!isRoot && node->children.empty())
+                return nullptr;
+            return node;
         }
 
         static void walk(N* n, const std::function<void(N*)>& fn) {
@@ -425,12 +631,26 @@ namespace Supersize {
             const bool   h     = n->orient == Orient::H;
             const double start = h ? n->box.x : n->box.y;
             const double size  = h ? n->box.w : n->box.h;
-            double       cum   = 0;
-            double       from  = start;
+            // Only children that hold a window get space; they share it in proportion to their
+            // saved shares, so each claimed slot moves the picture closer to the saved one.
+            double total = 0;
+            N*     last  = nullptr;
+            for (auto& c : n->children) {
+                if (live(c.get())) {
+                    total += c->pct;
+                    last = c.get();
+                }
+            }
+            double cum  = 0;
+            double from = start;
             for (size_t i = 0; i < n->children.size(); ++i) {
                 N* c = n->children[i].get();
-                cum += c->pct;
-                const double to = i + 1 == n->children.size() ? start + size : std::round(start + size * cum);
+                if (!live(c)) {
+                    c->box = h ? Box{from, n->box.y, 0, n->box.h} : Box{n->box.x, from, n->box.w, 0};
+                    continue;
+                }
+                cum += c->pct / total;
+                const double to = c == last ? start + size : std::round(start + size * cum);
                 if (h)
                     c->box = Box{from, n->box.y, std::max(0.0, to - from), n->box.h};
                 else

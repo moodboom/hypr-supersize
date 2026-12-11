@@ -1,4 +1,5 @@
 #include "SupersizeAlgorithm.hpp"
+#include "session.hpp"
 
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/config/ConfigValue.hpp>
@@ -16,6 +17,11 @@
 #include <hyprland/src/output/Monitor.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
 
+#include <hyprland/src/desktop/view/window/WindowMetadata.hpp>
+#include <hyprland/src/workspace/HLWorkspace.hpp>
+
+#include <map>
+#include <set>
 #include <sstream>
 
 using namespace Layout;
@@ -28,7 +34,33 @@ static STargetRef refOf(const SP<ITarget>& t) {
     return STargetRef{t, t.get()};
 }
 
+// Every live algorithm (one per workspace), and the arrangements still waiting for theirs.
+static std::set<CSupersizeAlgorithm*>& instances() {
+    static std::set<CSupersizeAlgorithm*> set;
+    return set;
+}
+static std::map<int64_t, std::string>& pending() {
+    static std::map<int64_t, std::string> map;
+    return map;
+}
+
+static std::string classOf(const SP<ITarget>& t) {
+    const auto WINDOW = t ? t->window() : nullptr;
+    return WINDOW ? WINDOW->metadata().appID() : "";
+}
+
+// A slot is "<class>", "<class>#<id>" or "<class>#@<name>". A new window takes the slot that
+// carries the name its client gave it (session.hpp), else the first open slot of its class
+// without an id; a slot with any other id is only given out by place().
+static bool slotIsFor(const std::string& slot, const std::string& cls) {
+    return !cls.empty() && slot == cls;
+}
+static std::string namedSlot(const std::string& cls, const std::string& name) {
+    return cls + "#@" + name;
+}
+
 CSupersizeAlgorithm::CSupersizeAlgorithm() : m_tree(Orient::H) {
+    instances().insert(this);
     syncConfig();
     m_focusCallback = Event::bus()->m_events.window.active.listen([this](PHLWINDOW window, Desktop::eFocusReason) {
         if (!window)
@@ -40,7 +72,136 @@ CSupersizeAlgorithm::CSupersizeAlgorithm() : m_tree(Orient::H) {
 }
 
 CSupersizeAlgorithm::~CSupersizeAlgorithm() {
+    instances().erase(this);
     m_focusCallback.reset();
+}
+
+int64_t CSupersizeAlgorithm::workspaceId() const {
+    if (!m_parent || !m_parent->space() || !m_parent->space()->workspace())
+        return -1;
+    // numbered workspaces only; a special workspace has no number and is left out
+    const auto ID = m_parent->space()->workspace()->id();
+    if (const auto NUMBERED = std::get_if<Workspace::SWorkspaceNumberedID>(&ID); NUMBERED)
+        return NUMBERED->value;
+    return -1;
+}
+
+// Load the arrangement kept for this workspace, if there is one. Windows already here take
+// their slots, the rest are added at the end.
+void CSupersizeAlgorithm::applyPending() {
+    const auto IT = pending().find(workspaceId());
+    if (IT == pending().end())
+        return;
+    const std::string TEXT = IT->second;
+    pending().erase(IT);
+
+    std::vector<STargetRef> present;
+    m_tree.forEachLeaf([&](Node* n) { present.push_back(n->payload); });
+    if (!m_tree.load(TEXT))
+        return;
+    for (const auto& REF : present) {
+        const auto T = REF.target.lock();
+        if (!T)
+            continue;
+        if (!claimSlot(T))
+            m_tree.insert(REF);
+    }
+}
+
+bool CSupersizeAlgorithm::claimNamedSlot(const SP<ITarget>& target) {
+    const auto WINDOW = target ? target->window() : nullptr;
+    if (!WINDOW || !m_tree.hasReserved())
+        return false;
+    // the name it was restored under is the one a saved arrangement knows it by
+    const std::string CLS = classOf(target);
+    for (const auto& NAME : {Session::restoredName(WINDOW), Session::currentName(WINDOW)}) {
+        if (NAME.empty())
+            continue;
+        const std::string SLOT = namedSlot(CLS, NAME);
+        if (m_tree.claimIf([&](const std::string& slot) { return slot == SLOT; }, refOf(target)))
+            return true;
+    }
+    return false;
+}
+
+bool CSupersizeAlgorithm::claimSlot(const SP<ITarget>& target) {
+    if (claimNamedSlot(target))
+        return true;
+    const std::string CLS = classOf(target);
+    return m_tree.claimIf([&](const std::string& slot) { return slotIsFor(slot, CLS); }, refOf(target)) != nullptr;
+}
+
+void CSupersizeAlgorithm::userChange() {
+    pending().erase(workspaceId());
+    m_tree.dropReserved();
+}
+
+std::string CSupersizeAlgorithm::dumpAll() {
+    std::string out;
+    for (const auto ALGO : instances()) {
+        const int64_t ID = ALGO->workspaceId();
+        if (ID < 0 || ALGO->m_tree.empty())
+            continue;
+        out += std::format("{}\t{}\n", ID, ALGO->m_tree.serialize([](const Node* n) {
+            const auto T = n->payload.target.lock();
+            const auto W = T ? T->window() : nullptr;
+            const std::string NAME = Session::currentName(W);
+            return NAME.empty() ? std::format("{}#{:x}", classOf(T), rc<uintptr_t>(W.get())) : namedSlot(classOf(T), NAME);
+        }));
+    }
+    return out;
+}
+
+bool CSupersizeAlgorithm::loadFor(int64_t workspace, const std::string& text) {
+    Tree probe(Orient::H);
+    if (workspace < 0 || !probe.load(text))
+        return false;
+    pending()[workspace] = text;
+    for (const auto ALGO : instances()) {
+        if (ALGO->workspaceId() != workspace)
+            continue;
+        ALGO->applyPending();
+        ALGO->recalculate();
+    }
+    return true;
+}
+
+void CSupersizeAlgorithm::dropFor(int64_t workspace) {
+    if (workspace < 0)
+        pending().clear();
+    else
+        pending().erase(workspace);
+    for (const auto ALGO : instances()) {
+        if (workspace >= 0 && ALGO->workspaceId() != workspace)
+            continue;
+        if (!ALGO->m_tree.hasReserved())
+            continue;
+        ALGO->m_tree.dropReserved();
+        ALGO->recalculate();
+    }
+}
+
+bool CSupersizeAlgorithm::place(uintptr_t windowAddress, const std::string& slot) {
+    for (const auto ALGO : instances()) {
+        Node* node = nullptr;
+        ALGO->m_tree.forEachLeaf([&](Node* n) {
+            const auto T = n->payload.target.lock();
+            if (T && T->window() && rc<uintptr_t>(T->window().get()) == windowAddress)
+                node = n;
+        });
+        if (!node)
+            continue;
+        bool open = false;
+        ALGO->m_tree.forEachSlot([&](Node* n) { open |= n->slot == slot; });
+        if (!open)
+            return false;
+        const STargetRef REF = node->payload;
+        ALGO->m_tree.remove(node);
+        ALGO->m_tree.claimIf([&](const std::string& s) { return s == slot; }, REF);
+        ALGO->recalculate();
+        return true;
+    }
+    return false;
 }
 
 // Options are read every time they matter, so a change applies at once.
@@ -75,6 +236,13 @@ void CSupersizeAlgorithm::newTarget(SP<ITarget> target) {
 
     syncConfig();
 
+    // a saved arrangement: the window takes its slot
+    applyPending();
+    if (m_tree.hasReserved() && claimSlot(target)) {
+        recalculate();
+        return;
+    }
+
     Node* ref = nullptr;
     if (const auto LAST = m_lastFocused.lock(); LAST && LAST != target)
         ref = nodeFor(LAST);
@@ -91,6 +259,12 @@ void CSupersizeAlgorithm::movedTarget(SP<ITarget> target, std::optional<Vector2D
 
     if (!focalPoint || m_tree.empty()) {
         newTarget(target);
+        return;
+    }
+
+    // a window moved here whose name has a slot waiting takes it
+    if (claimNamedSlot(target)) {
+        recalculate();
         return;
     }
 
@@ -126,6 +300,7 @@ void CSupersizeAlgorithm::resizeTarget(const Vector2D& delta, SP<ITarget> target
         return;
 
     syncConfig();
+    userChange();
 
     // Keyboard (corner none): positive grows. Mouse: the delta is the pointer's movement, so on a
     // left or top edge moving towards negative grows the window.
@@ -172,6 +347,7 @@ void CSupersizeAlgorithm::resizeFocusedPercent(double x, double y) {
         return;
 
     syncConfig();
+    userChange();
 
     bool changed = false;
     if (x != 0)
@@ -221,6 +397,7 @@ SP<ITarget> CSupersizeAlgorithm::getNextCandidate(SP<ITarget> old) {
 }
 
 void CSupersizeAlgorithm::swapTargets(SP<ITarget> a, SP<ITarget> b) {
+    userChange();
     const auto NODE_A = nodeFor(a);
     const auto NODE_B = nodeFor(b);
 
@@ -233,9 +410,10 @@ void CSupersizeAlgorithm::swapTargets(SP<ITarget> a, SP<ITarget> b) {
 }
 
 void CSupersizeAlgorithm::moveTargetInDirection(SP<ITarget> t, Math::eDirection dir, bool silent) {
-    const auto NODE = nodeFor(t);
-    if (!NODE || !t->window())
+    if (!nodeFor(t) || !t->window())
         return;
+    userChange(); // may free nodes: look the window's node up afterwards
+    const auto NODE = nodeFor(t);
 
     Dir d;
     switch (dir) {
@@ -291,9 +469,10 @@ Config::ErrorResult CSupersizeAlgorithm::layoutMsg(const std::string_view& sv) {
     if (words.empty())
         return ERR("supersize: layoutmsg needs a command");
 
-    const auto NODE = focusedNode();
-    if (!NODE)
+    if (!focusedNode())
         return {}; // nothing tiled is focused: nothing to do
+    userChange(); // may free nodes: look the focused node up afterwards
+    const auto NODE = focusedNode();
 
     const std::string& CMD = words[0];
     const std::string  ARG = words.size() > 1 ? words[1] : "";

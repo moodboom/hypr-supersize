@@ -106,3 +106,61 @@ the plugin is loaded: test `hl.plugin.supersize` first.
 - Focus parent / child (needs a selected container, not just a focused window).
 - Tabbed / stacking containers.
 - Window min/max size hints are not taken into account; only the 6 % rule.
+
+## Saved arrangements
+
+An arrangement can be written out as text and loaded again, so a session-restore tool can put
+every window back where it was. The plugin does not start programs or store anything itself.
+
+- Text form: `H[0.258333*L(foot) 0.741667*V[0.3*L(code) 0.7*L(foot#w2)]]`. `H[...]` is a row,
+  `V[...]` a column, the number before `*` a node's share of its container, `L(...)` a window.
+  Characters that would break the form are written `%XX`.
+- `hl.plugin.supersize.dump([path])` returns every supersize workspace as
+  `<workspace number>\t<tree>` lines (and writes them to `path` when given). A window is written
+  as `L(<class>#@<name>)` when its client named it (see "Window names"), else as
+  `L(<class>#<window address>)`. Special workspaces are left out.
+- `hl.plugin.supersize.load(workspace, tree)` keeps an arrangement for a workspace. Each leaf
+  becomes a **reserved slot**: it has its place and share in the tree but takes no screen space
+  until a window claims it, so the windows that are there always fill the screen, and each
+  claimed slot brings the picture closer to the saved one. When every slot is claimed the
+  arrangement is pixel-identical to the saved one. On a workspace that does not exist yet, or
+  that another layout manages, the arrangement waits for supersize's first window there.
+  Windows already on the workspace take slots too. Returns false when the text does not parse.
+- Who gets a slot: a slot written `L(<class>)` goes to the next window of that class that opens
+  on the workspace (in tree order when several are open). A slot written `L(<class>#@<name>)`
+  goes to the window of that class whose client names it so, when it opens on the workspace or
+  is moved there. Any other slot written `L(<class>#<id>)` is only given out by hand: `hl.plugin.supersize.place("0x<window address>", "<class>#<id>")` moves
+  an open window of that workspace into it. A window that matches no slot is placed as usual,
+  next to the focused window.
+- Slots nobody claimed are given up when the user rearranges the workspace (resize, move, swap,
+  split, layout change) or by `hl.plugin.supersize.drop([workspace])` (no argument: everywhere).
+- Tested in a nested Hyprland (2026-12-10): four windows saved, closed, reopened in another
+  order with an extra window in between; after the extra window closed, positions and sizes
+  were identical to the saved ones. Two windows of one class were put into named slots by
+  `place`.
+
+## Window names
+
+Windows of one class cannot be told apart by class or title, and a window address is new at
+every start. The plugin therefore offers clients the experimental Wayland session-management
+protocol (`xx_session_manager_v1`, `protocols/`): a client that speaks it gives each window a
+name and, after a restart, says which old name each new window continues. Chromium-based
+browsers do so when started with `--enable-features=WaylandSessionManagement` (seen with
+Brave 158).
+
+- A named window is dumped as `L(<class>#@<name>)`. Load that text before the program starts
+  again and each of its windows goes back into its own slot, with no help from a script.
+- The client gives a restored window a new name right away, so a dump made after the restart
+  carries the new names: always restore from the latest dump.
+- `hl.plugin.supersize.names([path])` returns the named windows as
+  `0x<address>\t<class>\t<name>` lines (and writes them to `path` when given).
+- The plugin stores nothing: a session id a client brings back is accepted as it is, also after
+  a restart of Hyprland. Names are only compared within one class.
+- From the first client that uses the protocol, the plugin library stays mapped until Hyprland
+  exits, also when the plugin is unloaded or replaced by a new build: the objects a running
+  client holds keep being answered (and ignored), instead of crashing Hyprland or the client.
+  Windows named before a plugin swap are known by name again once their program restarts.
+- Tested in a nested Hyprland (2026-12-10) with three Brave windows in an arrangement of their
+  own: after a restart of Brave, and after a restart of Hyprland and Brave, every window had
+  the position and size it had before; unloading the plugin under a running Brave, then opening
+  and closing windows, harmed neither.

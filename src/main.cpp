@@ -3,9 +3,12 @@
 #include <hyprland/src/plugins/PluginAPI.hpp>
 
 #include "SupersizeAlgorithm.hpp"
+#include "session.hpp"
 
 #include <lua.hpp>
 
+#include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 
 static HANDLE PHANDLE = nullptr;
@@ -31,6 +34,58 @@ static int luaMsg(lua_State* L) {
     if (ALGO)
         (void)ALGO->layoutMsg(MSG);
     lua_pushboolean(L, ALGO != nullptr);
+    return 1;
+}
+
+// Lua: hl.plugin.supersize.dump([path]) - every supersize workspace as "<id>\t<tree>" lines
+// (docs/spec.md, "Saved arrangements"). Returns the text; with a path, also writes it there.
+static int luaDump(lua_State* L) {
+    const std::string TEXT = CSupersizeAlgorithm::dumpAll();
+    if (const char* PATH = luaL_optstring(L, 1, nullptr); PATH && *PATH) {
+        if (FILE* f = fopen(PATH, "w"); f) {
+            fputs(TEXT.c_str(), f);
+            fclose(f);
+        }
+    }
+    lua_pushstring(L, TEXT.c_str());
+    return 1;
+}
+
+// Lua: hl.plugin.supersize.load(workspace, tree) - keep an arrangement for a workspace; its
+// leaves are slots the windows opening there claim. Returns false when the text does not parse.
+static int luaLoad(lua_State* L) {
+    const auto        WS   = luaL_checkinteger(L, 1);
+    const std::string TEXT = luaL_checkstring(L, 2);
+    lua_pushboolean(L, CSupersizeAlgorithm::loadFor(WS, TEXT));
+    return 1;
+}
+
+// Lua: hl.plugin.supersize.drop([workspace]) - give up the slots nobody claimed.
+static int luaDrop(lua_State* L) {
+    CSupersizeAlgorithm::dropFor(luaL_optinteger(L, 1, -1));
+    return 0;
+}
+
+// Lua: hl.plugin.supersize.place("0x<window address>", slot) - put an open window into one
+// reserved slot of its workspace. Returns false when the window or the slot is not there.
+static int luaPlace(lua_State* L) {
+    const std::string ADDR = luaL_checkstring(L, 1);
+    const std::string SLOT = luaL_checkstring(L, 2);
+    lua_pushboolean(L, CSupersizeAlgorithm::place(std::strtoull(ADDR.c_str(), nullptr, 16), SLOT));
+    return 1;
+}
+
+// Lua: hl.plugin.supersize.names([path]) - the windows their client named (docs/spec.md, "Window
+// names") as "0x<address>\t<class>\t<name>" lines. Returns the text; with a path, also writes it.
+static int luaNames(lua_State* L) {
+    const std::string TEXT = Session::list();
+    if (const char* PATH = luaL_optstring(L, 1, nullptr); PATH && *PATH) {
+        if (FILE* f = fopen(PATH, "w"); f) {
+            fputs(TEXT.c_str(), f);
+            fclose(f);
+        }
+    }
+    lua_pushstring(L, TEXT.c_str());
     return 1;
 }
 
@@ -61,6 +116,13 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
     HyprlandAPI::addLuaFunction(PHANDLE, "supersize", "resize", luaResize);
     HyprlandAPI::addLuaFunction(PHANDLE, "supersize", "msg", luaMsg);
+    HyprlandAPI::addLuaFunction(PHANDLE, "supersize", "dump", luaDump);
+    HyprlandAPI::addLuaFunction(PHANDLE, "supersize", "load", luaLoad);
+    HyprlandAPI::addLuaFunction(PHANDLE, "supersize", "drop", luaDrop);
+    HyprlandAPI::addLuaFunction(PHANDLE, "supersize", "place", luaPlace);
+    HyprlandAPI::addLuaFunction(PHANDLE, "supersize", "names", luaNames);
+
+    Session::init();
 
     HyprlandAPI::addTiledAlgo(PHANDLE, "supersize", &typeid(CSupersizeAlgorithm), [] { return makeUnique<CSupersizeAlgorithm>(); });
 
@@ -68,9 +130,12 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {
+    Session::exit();
     HyprlandAPI::removeAlgo(PHANDLE, "supersize");
     HyprlandAPI::removeLuaFunction(PHANDLE, "supersize", "resize");
     HyprlandAPI::removeLuaFunction(PHANDLE, "supersize", "msg");
+    for (const char* fn : {"dump", "load", "drop", "place", "names"})
+        HyprlandAPI::removeLuaFunction(PHANDLE, "supersize", fn);
     SupersizeConfig::minPercent.reset();
     SupersizeConfig::minPixels.reset();
     SupersizeConfig::defaultOrientation.reset();

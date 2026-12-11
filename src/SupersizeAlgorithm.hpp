@@ -50,6 +50,19 @@ class CSupersizeAlgorithm : public Layout::ITiledAlgorithm {
     // i3 "resize grow/shrink width/height N ppt" on the focused window: percent of its container.
     void                               resizeFocusedPercent(double x, double y);
 
+    // Saved arrangements (docs/spec.md, "Saved arrangements").
+    // Every supersize workspace as "<workspace id>\t<tree>" lines; a window's leaf is written as
+    // "<class>#@<name>" when its client named it (session.hpp), else "<class>#<window address>".
+    static std::string                 dumpAll();
+    // Keep an arrangement for a workspace: its leaves become reserved slots, claimed by the
+    // windows that open there. Applied at once when the workspace is laid out by supersize,
+    // otherwise when its first window arrives. False: the text does not parse.
+    static bool                        loadFor(int64_t workspace, const std::string& text);
+    // Forget the slots nobody claimed, on one workspace (or on all: workspace < 0).
+    static void                        dropFor(int64_t workspace);
+    // Put an open window into one reserved slot of its workspace, by the slot's exact text.
+    static bool                        place(uintptr_t windowAddress, const std::string& slot);
+
     virtual std::optional<std::string> layoutName() const {
         return "supersize";
     }
@@ -67,4 +80,9 @@ class CSupersizeAlgorithm : public Layout::ITiledAlgorithm {
     Node*               focusedNode();
     void                apply();
     void                syncConfig();
+    int64_t             workspaceId() const;
+    void                applyPending();
+    bool                claimSlot(const SP<Layout::ITarget>& target);
+    bool                claimNamedSlot(const SP<Layout::ITarget>& target); // by the name its client gave it
+    void                userChange(); // the user rearranges: open slots are given up
 };

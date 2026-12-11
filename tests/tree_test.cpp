@@ -295,6 +295,90 @@ int main() {
         TREE_IS(t, "H[1 2]");
     }
 
+    { // saved arrangements: serialize, load as reserved slots, claim
+        const auto text = [](const N* n) { return std::to_string(n->payload); };
+        T          t    = row(2);
+        t.split(t.find(2), Orient::V);
+        t.insert(3, t.find(2));
+        TREE_IS(t, "H[1 V[2 3]]");
+        t.resizeShare(t.find(1), Orient::H, 0.2); // 1: 70 %, the column: 30 %
+        const std::string saved = t.serialize(text);
+        CHECK(saved == "H[0.700000*L(1) 0.300000*V[0.500000*L(2) 0.500000*L(3)]]");
+
+        T u(Orient::V);
+        CHECK(u.load(saved));
+        CHECK(u.noWindows());
+        CHECK(u.hasReserved());
+        CHECK(u.firstLeaf() == nullptr);
+        u.layout({0, 0, 1000, 1000});
+
+        const auto claim = [&](int w) { return u.claimIf([&](const std::string& slot) { return slot == std::to_string(w); }, w); };
+        CHECK(claim(9) == nullptr);
+        N* n3 = claim(3); // alone: the whole area, although its slot is the bottom right
+        CHECK(n3 && n3 == u.find(3));
+        u.layout({0, 0, 1000, 1000});
+        CHECK(near(n3->box.x, 0) && near(n3->box.w, 1000) && near(n3->box.h, 1000));
+        CHECK(u.neighbourOf(n3) == nullptr);
+        CHECK(u.firstLeaf() == n3);
+
+        N* n1 = claim(1);
+        u.layout({0, 0, 1000, 1000});
+        CHECK(near(n1->box.x, 0) && near(n1->box.w, 700));
+        CHECK(near(n3->box.x, 700) && near(n3->box.w, 300) && near(n3->box.h, 1000));
+        CHECK(u.neighbourOf(n3) == n1);
+        CHECK(claim(1) == nullptr); // a slot is claimed once
+
+        N* n2 = claim(2);
+        u.layout({0, 0, 1000, 1000});
+        CHECK(near(n2->box.y, 0) && near(n2->box.h, 500) && near(n3->box.y, 500) && near(n3->box.h, 500));
+        CHECK(!u.hasReserved());
+        TREE_IS(u, "H[1 V[2 3]]");
+        CHECK(u.serialize(text) == saved);
+    }
+    { // slots nobody claims are dropped; a window that matches no slot is placed as usual
+        T u(Orient::H);
+        CHECK(u.load("H[0.5*L(a) 0.5*V[0.5*L(b) 0.5*L(c)]]"));
+        u.insert(7);
+        N* b = u.claimIf([](const std::string& slot) { return slot == "b"; }, 8);
+        CHECK(b != nullptr);
+        u.layout({0, 0, 900, 600});
+        CHECK(sane(u.root()));
+        u.dropReserved();
+        CHECK(!u.hasReserved());
+        TREE_IS(u, "H[8 7]");
+        u.dropReserved(); // nothing left: no change
+        TREE_IS(u, "H[8 7]");
+        u.remove(u.find(8));
+        u.remove(u.find(7));
+        CHECK(u.empty());
+    }
+    { // removing the last window of a loaded tree keeps the open slots
+        T u(Orient::H);
+        CHECK(u.load("H[0.5*L(a) 0.5*L(b)]"));
+        N* a = u.claimIf([](const std::string& slot) { return slot == "a"; }, 1);
+        CHECK(u.neighbourOf(a) == nullptr);
+        u.remove(a);
+        CHECK(u.noWindows() && u.hasReserved() && sane(u.root()));
+    }
+    { // text form: odd characters survive, bad text is refused and changes nothing
+        T t = row(1);
+        const std::string odd = "a b(c)*[d]%e";
+        const std::string s1  = t.serialize([&](const N*) { return odd; });
+        T                 u(Orient::H);
+        CHECK(u.load(s1));
+        std::string got;
+        u.forEachSlot([&](N* n) { got = n->slot; });
+        CHECK(got == odd);
+
+        T keep = row(2);
+        for (const char* bad : {"", "L(a)", "H[0.5*L(a)", "H[0.5*L(a) x]", "H[1.5*L(a)]", "H[0*L(a)]", "H[0.5*V[]]", "H[0.5*L(a)] tail", "X[0.5*L(a)]"}) {
+            CHECK(!keep.load(bad));
+            TREE_IS(keep, "H[1 2]");
+        }
+        CHECK(keep.load("  H[ 1*L(a)\n 1*L(b) ] ")); // shares are normalized
+        CHECK(near(pctSum(keep.root()), 1.0));
+    }
+
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }
