@@ -10,6 +10,8 @@
 --   Super + A / Super + Q              split: the next window opens beside / below this one
 --   Super + Shift + A / Q              lay the window's container out side by side / stacked
 --   Super + Ctrl + E                   toggle the container's direction
+--   Super + Ctrl + Shift + 1 .. 0      move every window of this workspace to workspace 1 .. 10,
+--                                      in the same arrangement (needs the session tool)
 --
 -- Every key replaces whatever was bound to it. On a workspace that uses another layout the keys
 -- fall back to a plain pixel resize, a swap and "togglesplit"; split does nothing there.
@@ -88,3 +90,9 @@ rebind("SUPER + Q", "Split: next window below", layout_msg("split v"))
 rebind("SUPER + SHIFT + A", "Lay out side by side", layout_msg("layout splith", togglesplit))
 rebind("SUPER + SHIFT + Q", "Lay out stacked", layout_msg("layout splitv", togglesplit))
 rebind("SUPER + CTRL + E", "Toggle split direction", layout_msg("layout toggle", togglesplit))
+
+-- The whole workspace to another one, arrangement included (tools/hypr_session.py move).
+for n = 1, 10 do
+  rebind("SUPER + CTRL + SHIFT + code:" .. (9 + n), "Move all windows to workspace " .. n,
+    hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/lib/hypr-supersize/hypr_session.py move " .. n))
+end

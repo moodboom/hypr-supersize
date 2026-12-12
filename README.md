@@ -92,6 +92,8 @@ until you start it.
     hypr_session.py watch      # only keep the snapshot current
     hypr_session.py restore    # put the last session back now (--dry-run prints the plan)
     hypr_session.py status     # what is saved
+    hypr_session.py move 3     # every window of this workspace to workspace 3, same arrangement
+                               # (Super + Ctrl + Shift + 1 .. 0 with the keys; move 1 3 names the source)
 
 - **Saving** is continuous: the arrangement of every supersize workspace plus each window's
   class, workspace, command line and folder, written a moment after a window opens or moves and

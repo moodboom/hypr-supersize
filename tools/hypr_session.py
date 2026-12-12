@@ -9,6 +9,8 @@ with saved arrangements (dump/load/place/drop/names).
   restore [file]     put the last session back (default: the newest snapshot of
                      an earlier Hyprland instance); --dry-run prints the plan
   start              restore, then watch (the autostart entry)
+  move [from] <to>   every window of a workspace (default: the active one) onto
+                     another, in the same arrangement
   status             which snapshots exist and what they hold
 
 State: ~/.local/state/hypr-session/ (HYPR_SESSION_DIR)
@@ -466,6 +468,42 @@ def _restore(snap, wanted, starts, cfg):
     return not todo
 
 
+def notify(text):
+    log(text)
+    try:
+        subprocess.run(["notify-send", "-t", "4000", "Session", text], timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def move(src, dst):
+    """every window of workspace src onto workspace dst, in the same arrangement"""
+    snap = snapshot()
+    here = [w for w in snap["windows"] if w["workspace"] == src]
+    if src == dst or not here:
+        return False
+    if any(w["workspace"] == dst and not w["floating"] for w in snap["windows"]):
+        notify(f"Workspace {dst} already has tiled windows: nothing moved")
+        return False
+    tree = snap["trees"].get(str(src))
+    flag = f"{RUNTIME}/hypr/{instance()}/hypr-session.restoring"
+    write_atomic(flag, str(os.getpid()))  # the watcher must not save the half-moved desktop
+    try:
+        if tree:
+            lua(f"if not hl.plugin.supersize.load({dst}, {lua_str(tree)}) then error('arrangement of workspace {src} does not parse') end")
+        for w in here:
+            addr = w["address"]
+            dispatch(f"hl.dsp.window.move({{ workspace = {lua_str(str(dst))}, follow = false, window = \"address:{addr}\" }})")
+            if w["slot"] and not w["floating"]:
+                lua(f"hl.plugin.supersize.place({lua_str(addr)}, {lua_str(w['slot'])})")
+        lua(f"hl.plugin.supersize.drop({dst})")
+        dispatch(f"hl.dsp.focus({{ workspace = {lua_str(str(dst))} }})")
+    finally:
+        os.unlink(flag)
+    log(f"moved {len(here)} windows from workspace {src} to workspace {dst}")
+    return True
+
+
 def status():
     for name in ("snapshot.json", "last-session.json"):
         snap = read_json(f"{STATE}/{name}")
@@ -497,6 +535,9 @@ def main():
         except Exception as e:
             log(f"restore failed: {e}")
         watch()
+    elif cmd == "move" and len(args) in (2, 3) and all(a.isdigit() for a in args[1:]):
+        src = int(args[1]) if len(args) == 3 else json.loads(hyprctl("activeworkspace", "-j"))["id"]
+        sys.exit(0 if move(src, int(args[-1])) else 1)
     elif cmd == "status":
         status()
     else:
